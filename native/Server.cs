@@ -180,6 +180,7 @@ namespace ShepherdPDF
             int q = rawTarget.IndexOf('?');
             if (q >= 0) { pathPart = rawTarget.Substring(0, q); query = rawTarget.Substring(q + 1); }
             string pathname; try { pathname = Uri.UnescapeDataString(pathPart); } catch { pathname = pathPart; }
+            aFile = pathname.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
             string qpath = GetQuery(query, "path");
             string qq = GetQuery(query, "q");
 
@@ -501,7 +502,7 @@ namespace ShepherdPDF
                 h.Append("Accept-Ranges: bytes\r\n");
                 if (partial) h.Append("Content-Range: bytes ").Append(start).Append('-').Append(end).Append('/').Append(len).Append("\r\n");
                 h.Append("Content-Length: ").Append(count).Append("\r\n");
-                h.Append("Cache-Control: no-cache\r\nConnection: close\r\n\r\n");
+                h.Append(Walls()).Append("Cache-Control: no-cache\r\nConnection: close\r\n\r\n");
                 byte[] head = Encoding.ASCII.GetBytes(h.ToString());
                 ns.Write(head, 0, head.Length);
 
@@ -525,6 +526,15 @@ namespace ShepherdPDF
         void WriteJson(NetworkStream ns, string json) { WriteResponse(ns, 200, "OK", "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json)); }
         void WriteStatus(NetworkStream ns, int code, string text) { WriteResponse(ns, code, text, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes(text)); }
 
+        // What a page or a file from here may do in the browser, said with every answer. The page runs the app's own files and no
+        // script that is written into it, so what a document carries stays words and pictures. A file a document names (/api/raw)
+        // is not the app: opened by its address, it runs nothing and has nothing of the app's.
+        const string PagePolicy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; "
+            + "connect-src 'self' data: blob:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        const string FilePolicy = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'";
+        [ThreadStatic] static bool aFile;   // this connection asks for something under /api/, which is never a page of the app
+        static string Walls() { return "X-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: " + (aFile ? FilePolicy : PagePolicy) + "\r\n"; }
+
         void WriteResponse(NetworkStream ns, int code, string reason, string contentType, byte[] body)
         {
             try
@@ -534,7 +544,7 @@ namespace ShepherdPDF
                 h.Append("Content-Type: ").Append(contentType).Append("\r\n");
                 h.Append("Content-Length: ").Append(body.Length).Append("\r\n");
                 h.Append("Cache-Control: no-cache\r\n");
-                h.Append("X-Frame-Options: DENY\r\n");   // nobody puts the app's page inside their own
+                h.Append(Walls());   // nobody puts the app's page inside their own, and what is in it runs nothing
                 h.Append("Connection: close\r\n\r\n");
                 byte[] head = Encoding.ASCII.GetBytes(h.ToString());
                 ns.Write(head, 0, head.Length);

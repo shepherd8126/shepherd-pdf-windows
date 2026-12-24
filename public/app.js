@@ -497,6 +497,7 @@
         try { const s = await (await fetch('/api/stat?path=' + encodeURIComponent(tab.path))).json(); tab.mtime = s.mtime || 0; tab.size = s.size || 0; tab.name = s.name || tab.name; tab.baseDir = (s.path || tab.path).replace(/[\\/][^\\/]*$/, ''); } catch (_) {}
         const task = pdfjsLib.getDocument({
           url: '/api/pdf?path=' + encodeURIComponent(tab.path),
+          isEvalSupported: false,   // a font in a PDF is never made into code (CVE-2024-4367, PDF.js before 4.2.67)
           // The file is on this machine, served over loopback, so one streamed GET beats
           // hundreds of small range round-trips. (The server still honours Range for correctness.)
           disableRange: true,
@@ -1185,7 +1186,7 @@
       try {
         progressStart();
         const buf = await f.arrayBuffer();
-        const d = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+        const d = await pdfjsLib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false }).promise;
         const cur = currentTab();
         let t;
         if (cur && !cur.path && !cur.doc && !cur.ephemeral) { t = cur; }   // reuse an empty "New tab"
