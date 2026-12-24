@@ -200,8 +200,15 @@ namespace ShepherdPDF
         [StructLayout(LayoutKind.Sequential)] struct MONINFO { public int cbSize; public RECTS rcMonitor; public RECTS rcWork; public int dwFlags; }
         [StructLayout(LayoutKind.Sequential)] struct NCCALC { public RECTS r0, r1, r2; public IntPtr lppos; }
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECTS r);
-        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, int flag);
         [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr h, ref MONINFO mi);
+        const int WM_WINDOWPOSCHANGED = 0x0047, WM_NCACTIVATE = 0x0086;
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECTS r, int flag);
+        [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECTS rc; public IntPtr lParam; }
+        [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+        const uint ABM_GETSTATE = 0x04, ABM_GETAUTOHIDEBAREX = 0x0b;
+        const long ABS_AUTOHIDE = 0x01;
+        const int ABE_LEFT = 0, ABE_TOP = 1, ABE_RIGHT = 2, ABE_BOTTOM = 3;
         [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
         [DllImport("user32.dll")] static extern bool ReleaseCapture();
         [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr wParam, IntPtr lParam);
@@ -224,14 +231,77 @@ namespace ShepherdPDF
         {
             if (m.Msg == WM_NCCALCSIZE && m.WParam != IntPtr.Zero)
             {
-                // Remove the whole non-client frame. When maximized, WM_GETMINMAXINFO already
-                // sizes the window to the monitor work area, so returning 0 here fills it exactly
-                // (no overhang to clip, no double-inset border).
+                // Remove the whole non-client frame, and what a maximised window would hang off the screen.
+                if (IsZoomed(Handle)) FitMaximisedClient(m.LParam);
                 m.Result = IntPtr.Zero; return;
             }
             if (m.Msg == WM_NCHITTEST) { m.Result = (IntPtr)HitTest(m.LParam); return; }
             if (m.Msg == WM_GETMINMAXINFO) { WmMinMax(m.LParam); m.Result = IntPtr.Zero; return; }
+            if (m.Msg == WM_NCACTIVATE) m.LParam = new IntPtr(-1); // no caption to repaint, so none flashes through
+            if (m.Msg == WM_WINDOWPOSCHANGED)
+            {
+                inPosChanged = true;
+                try { base.WndProc(ref m); }
+                finally { inPosChanged = false; }
+                return;
+            }
             base.WndProc(ref m);
+        }
+
+        /* A maximised window hangs its frame off the monitor, and this one has no frame to hang. Windows places a maximised
+         * window with its sizing border outside the work area; with the whole frame stripped, that border's width of the page
+         * was off the glass on every side, the window buttons with it (8px at 125%, 13 at 200%). So the client is cut to the
+         * work area of the monitor the window lands on, which is right at any scale, on any monitor, with the taskbar on any
+         * edge. WM_GETMINMAXINFO's size and place never prevented it, and went wrong on a second monitor, so it now sets only
+         * the smallest size. The same fix as Shepherd's Library, docs/design/07-window.md. */
+        void FitMaximisedClient(IntPtr lParam)
+        {
+            try
+            {
+                RECTS r = (RECTS)Marshal.PtrToStructure(lParam, typeof(RECTS));
+                MONINFO mi = new MONINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONINFO));
+                if (!GetMonitorInfo(MonitorFromRect(ref r, 2), ref mi)) return;
+                RECTS w = mi.rcWork;
+                if (r.Left < w.Left) r.Left = w.Left;
+                if (r.Top < w.Top) r.Top = w.Top;
+                if (r.Right > w.Right) r.Right = w.Right;
+                if (r.Bottom > w.Bottom) r.Bottom = w.Bottom;
+                // A taskbar that hides itself never slides out over a window that covers the whole monitor: two pixels on its
+                // edge keep it reachable.
+                int edge = AutoHideEdge(mi.rcMonitor);
+                if (edge == ABE_TOP && r.Top == mi.rcMonitor.Top) r.Top += 2;
+                if (edge == ABE_BOTTOM && r.Bottom == mi.rcMonitor.Bottom) r.Bottom -= 2;
+                if (edge == ABE_LEFT && r.Left == mi.rcMonitor.Left) r.Left += 2;
+                if (edge == ABE_RIGHT && r.Right == mi.rcMonitor.Right) r.Right -= 2;
+                Marshal.StructureToPtr(r, lParam, false);
+            }
+            catch { }
+        }
+
+        int AutoHideEdge(RECTS monitor)
+        {
+            try
+            {
+                APPBARDATA state = new APPBARDATA(); state.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+                if (((long)SHAppBarMessage(ABM_GETSTATE, ref state) & ABS_AUTOHIDE) == 0) return -1;
+                for (uint e = 0; e < 4; e++)
+                {
+                    APPBARDATA q = new APPBARDATA(); q.cbSize = Marshal.SizeOf(typeof(APPBARDATA)); q.uEdge = e; q.rc = monitor;
+                    if (SHAppBarMessage(ABM_GETAUTOHIDEBAREX, ref q) != IntPtr.Zero) return (int)e;
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        /* On every restore WinForms puts back a size it worked out by adding the caption and frame that are stripped here, so
+         * the window grew each time it was maximised and restored, and one dragged out of a maximise jumped back. Windows has
+         * already placed the window when WM_WINDOWPOSCHANGED arrives, so a move asked for inside that message is dropped. */
+        bool inPosChanged;
+        protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
+        {
+            if (inPosChanged && IsHandleCreated && WindowState == FormWindowState.Normal) return;
+            base.SetBoundsCore(x, y, width, height, specified);
         }
         int HitTest(IntPtr lParam)
         {
@@ -253,15 +323,8 @@ namespace ShepherdPDF
         void WmMinMax(IntPtr lParam)
         {
             MMI mmi = (MMI)Marshal.PtrToStructure(lParam, typeof(MMI));
-            IntPtr mon = MonitorFromWindow(Handle, 2);
-            MONINFO mi = new MONINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONINFO));
-            if (GetMonitorInfo(mon, ref mi))
-            {
-                mmi.maxPos.X = mi.rcWork.Left - mi.rcMonitor.Left; mmi.maxPos.Y = mi.rcWork.Top - mi.rcMonitor.Top;
-                mmi.maxSize.X = mi.rcWork.Right - mi.rcWork.Left; mmi.maxSize.Y = mi.rcWork.Bottom - mi.rcWork.Top;
-                mmi.minTrack.X = 520; mmi.minTrack.Y = 400;
-                Marshal.StructureToPtr(mmi, lParam, true);
-            }
+            mmi.minTrack.X = 520; mmi.minTrack.Y = 400;
+            Marshal.StructureToPtr(mmi, lParam, true);
         }
         void NotifyWinState() { try { if (web != null && web.CoreWebView2 != null) web.CoreWebView2.ExecuteScriptAsync("window.__winState&&window.__winState('" + (WindowState == FormWindowState.Maximized ? "max" : "normal") + "')"); } catch { } }
 

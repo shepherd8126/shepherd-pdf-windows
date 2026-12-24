@@ -111,24 +111,32 @@ namespace ShepherdPDF
                     if (rl.Length < 2) { WriteStatus(ns, 400, "Bad request"); return; }
                     string method = rl[0].ToUpperInvariant();
                     string rawTarget = rl[1];
-                    int contentLength = 0; string rangeHeader = null;
+                    long contentLength = 0; string rangeHeader = null;
+                    string host = null, origin = null, site = null;
                     for (int i = 1; i < lines.Length; i++)
                     {
                         int c = lines[i].IndexOf(':'); if (c <= 0) continue;
                         string hn = lines[i].Substring(0, c).Trim(), hv = lines[i].Substring(c + 1).Trim();
-                        if (hn.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) int.TryParse(hv, out contentLength);
+                        if (hn.Equals("Content-Length", StringComparison.OrdinalIgnoreCase)) { if (!long.TryParse(hv, out contentLength) || contentLength < 0) { WriteStatus(ns, 400, "Bad request"); return; } }
                         else if (hn.Equals("Range", StringComparison.OrdinalIgnoreCase)) rangeHeader = hv;
+                        else if (hn.Equals("Host", StringComparison.OrdinalIgnoreCase)) host = hv;
+                        else if (hn.Equals("Origin", StringComparison.OrdinalIgnoreCase)) origin = hv;
+                        else if (hn.Equals("Sec-Fetch-Site", StringComparison.OrdinalIgnoreCase)) site = hv;
                     }
+                    if (!OwnRequest(host, origin, site, port)) { WriteStatus(ns, 403, "Forbidden"); return; }
 
                     int bodyStart = headerEnd + 4;
                     byte[] body = new byte[0];
-                    if (contentLength > 0 && contentLength < 64 * 1024 * 1024)
+                    // A body too long to take, or one that stopped arriving, is refused. Both used to be stored: the first as
+                    // nothing, the second as the part that came with zeros after it.
+                    if (contentLength > 64 * 1024 * 1024) { WriteStatus(ns, 413, "Too large"); return; }
+                    if (contentLength > 0)
                     {
                         body = new byte[contentLength];
-                        int have = Math.Min(total - bodyStart, contentLength);
+                        int have = (int)Math.Min(total - bodyStart, contentLength);
                         if (have > 0) Array.Copy(all, bodyStart, body, 0, have);
                         int off = have;
-                        while (off < contentLength) { int n = ns.Read(body, off, contentLength - off); if (n <= 0) break; off += n; }
+                        while (off < contentLength) { int n = ns.Read(body, off, (int)contentLength - off); if (n <= 0) return; off += n; }
                     }
                     Route(ns, method, rawTarget, body, rangeHeader);
                 }
@@ -142,6 +150,30 @@ namespace ShepherdPDF
             return -1;
         }
 
+        /* ---- who is asking ----
+         * The loopback interface is not private. Every page open in the user's ordinary browser can send a request to
+         * 127.0.0.1, and this engine used to answer all of them: a web page could add or drop a folder, open a file or
+         * write over the saved session, because a plain POST needs nobody's permission to be SENT, only to be read. And a
+         * site whose name is pointed at 127.0.0.1 after it loads (DNS rebinding) could read the documents too, since the
+         * browser then takes this engine for the site itself.
+         *
+         * A browser says who is asking in three headers that a page cannot forge:
+         *   Host            the name the page used. Anything but this machine's own is a rebound name, and none is nobody.
+         *   Origin          the asking page, on every POST. Anything but this engine's own page is somebody else.
+         *   Sec-Fetch-Site  the same for a plain GET (a picture, a script). "same-site" is refused with the rest: another
+         *                   program's page on another port of 127.0.0.1 is the same SITE as this one.
+         * A Host and nothing else is not a browser: it is the app started a second time, handing over a file. A program that
+         * can run here can already read the disk, so there is nothing to defend in that direction. */
+        internal static bool OwnRequest(string host, string origin, string site, int port)
+        {
+            string a = "127.0.0.1:" + port, b = "localhost:" + port;
+            if (host == null || !(host.Equals(a, StringComparison.OrdinalIgnoreCase) || host.Equals(b, StringComparison.OrdinalIgnoreCase))) return false;
+            if (origin != null && !origin.Equals("http://" + a, StringComparison.OrdinalIgnoreCase) && !origin.Equals("http://" + b, StringComparison.OrdinalIgnoreCase)) return false;
+            // Not even the start page is for another site's link: the site could open it, steer the window away, and the page's
+            // own save on leaving would put an empty session over the kept one. A bookmark or a typed address says "none".
+            return site == null || site.Equals("same-origin", StringComparison.OrdinalIgnoreCase) || site.Equals("none", StringComparison.OrdinalIgnoreCase);
+        }
+
         void Route(NetworkStream ns, string method, string rawTarget, byte[] body, string rangeHeader)
         {
             string pathPart = rawTarget; string query = "";
@@ -150,6 +182,10 @@ namespace ShepherdPDF
             string pathname; try { pathname = Uri.UnescapeDataString(pathPart); } catch { pathname = pathPart; }
             string qpath = GetQuery(query, "path");
             string qq = GetQuery(query, "q");
+
+            // What changes something is asked for with a POST. A document shown in the app can name an address of this engine as
+            // its picture, and the browser sends that from the app's own page: a picture is a GET, so a GET changes nothing.
+            if (method != "POST" && (pathname == "/api/focus" || pathname == "/api/open" || pathname == "/api/addroot" || pathname == "/api/removeroot")) { WriteStatus(ns, 405, "Method not allowed"); return; }
 
             if (pathname == "/api/ping") { WriteStatus(ns, 204, "No Content"); return; }
             if (pathname == "/api/bye") { WriteStatus(ns, 204, "No Content"); return; }
@@ -498,6 +534,7 @@ namespace ShepherdPDF
                 h.Append("Content-Type: ").Append(contentType).Append("\r\n");
                 h.Append("Content-Length: ").Append(body.Length).Append("\r\n");
                 h.Append("Cache-Control: no-cache\r\n");
+                h.Append("X-Frame-Options: DENY\r\n");   // nobody puts the app's page inside their own
                 h.Append("Connection: close\r\n\r\n");
                 byte[] head = Encoding.ASCII.GetBytes(h.ToString());
                 ns.Write(head, 0, head.Length);
