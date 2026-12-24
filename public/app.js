@@ -91,6 +91,8 @@
     }, 350);
   }
   function beaconSave() {
+    // Left before the kept session is read, the page has nothing to save but an empty one (until 2026-12-25 it did; test/closing.mjs).
+    if (hydrating) return;
     try {
       const cur = currentTab(); if (cur) cur.scrollTop = el.contentScroll.scrollTop;
       const data = { tabs: tabs.filter((t) => t.path).map((t) => ({ path: t.path, hash: t.hash || null, groupId: t.groupId || null })), activePath: cur && cur.path ? cur.path : null, stars: Array.from(stars), history: historyList.slice(0, 300), sessions, groups, prefs: { theme: prefs.theme, zoom: prefs.zoom, wide: prefs.wide, tocOn: prefs.tocOn, sideW: prefs.sideW, view: prefs.view, expanded: Array.from(expanded), collapsedRoots: Array.from(collapsedRoots) } };

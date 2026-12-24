@@ -70,8 +70,8 @@ ws.onmessage = (m) => {
 };
 const send = (method, params = {}, sessionId) => new Promise((ok, no) => { const id = ++last; waiting.set(id, { ok, no }); ws.send(JSON.stringify({ id, method, params, sessionId })); });
 
-/** A page at one of the engine's addresses, opened as a typed address is. */
-export async function open(target) {
+/** A page at one of the engine's addresses, opened as a typed address is. `before` runs in it ahead of its own scripts. */
+export async function open(target, before, ...args) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const errors = [];
@@ -81,6 +81,7 @@ export async function open(target) {
   });
   await send('Runtime.enable', {}, sessionId);
   await send('Page.enable', {}, sessionId);
+  if (before) await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${before})(...${JSON.stringify(args)})` }, sessionId);
   await send('Page.navigate', { url: API + target }, sessionId);
   const page = {
     errors,
@@ -106,6 +107,9 @@ export async function open(target) {
       return true;
     },
     shot: async () => (await send('Page.captureScreenshot', { format: 'png' }, sessionId)).data,
+    key: async (key) => { for (const type of ['keyDown', 'keyUp']) await send('Input.dispatchKeyEvent', { type, key, code: key }, sessionId); },
+    /** The page is left, as it is when the window closes. */
+    leave: () => send('Page.navigate', { url: 'about:blank' }, sessionId),
     close: () => send('Target.closeTarget', { targetId }),
   };
   await page.until(() => document.readyState === 'complete' && location.href !== 'about:blank');
@@ -158,7 +162,7 @@ export async function done() {
   await new Promise((r) => { if (chrome.exitCode !== null) r(); else { chrome.once('exit', r); setTimeout(() => { chrome.kill(); r(); }, 5000); } });
   await stopEngine();
   await sleep(500);
-  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
+  try { rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 400 }); } catch { console.log('  left behind, still in use: ' + work); }
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 }
