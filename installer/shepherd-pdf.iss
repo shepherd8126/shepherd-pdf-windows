@@ -6,7 +6,7 @@
 ; writable. %LOCALAPPDATA%\Programs is writable; Program Files is not.
 
 #define AppName        "Shepherd PDF"
-#define AppVersion     "1.0.0"
+#define AppVersion     "1.0.1"
 #define AppPublisher   "Shepherd"
 #define AppExeName     "ShepherdPDF.exe"
 
