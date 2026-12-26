@@ -203,6 +203,7 @@ namespace ShepherdPDF
         [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr h, ref MONINFO mi);
         const int WM_WINDOWPOSCHANGED = 0x0047, WM_NCACTIVATE = 0x0086;
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECTS r, int flag);
         [StructLayout(LayoutKind.Sequential)] struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECTS rc; public IntPtr lParam; }
         [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
@@ -240,9 +241,13 @@ namespace ShepherdPDF
             if (m.Msg == WM_NCACTIVATE) m.LParam = new IntPtr(-1); // no caption to repaint, so none flashes through
             if (m.Msg == WM_WINDOWPOSCHANGED)
             {
+                // Hidden before WinForms sizes anything for the minimise, and shown only once it has the restored size again.
+                bool iconic = IsIconic(Handle);
+                if (iconic && !hiddenForMin) HideForMinimise();
                 inPosChanged = true;
                 try { base.WndProc(ref m); }
                 finally { inPosChanged = false; }
+                if (!iconic && hiddenForMin) ShowAfterMinimise();
                 return;
             }
             base.WndProc(ref m);
@@ -298,6 +303,54 @@ namespace ShepherdPDF
          * the window grew each time it was maximised and restored, and one dragged out of a maximise jumped back. Windows has
          * already placed the window when WM_WINDOWPOSCHANGED arrives, so a move asked for inside that message is dropped. */
         bool inPosChanged;
+
+        /* A minimised window keeps its page at full size, and draws nothing. The WebView2 fills the window, so it followed it down to
+         * the few pixels Windows gives a minimised one: the page was laid out for that, and its place in a long document could be
+         * lost. And it went on drawing, sixty times a second whenever something in it moved, because a control is never told that the
+         * window around it is minimised. So the layout is held from the first change of place that finds the window minimised to the
+         * first that finds it back, and the browser is told that nobody sees it, which Microsoft advises. Only the controller is
+         * hidden, not the control, which would lose the keyboard focus. The controller is private to the control; if it is not found
+         * the control is hidden after all. The same as in Shepherd's Library, where each of these was measured. */
+        bool hiddenForMin, hiddenByControl;
+
+        CoreWebView2Controller Controller()
+        {
+            try
+            {
+                System.Reflection.FieldInfo c = typeof(WebView2).GetField("_coreWebView2Controller", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                return c == null ? null : c.GetValue(web) as CoreWebView2Controller;
+            }
+            catch { return null; }
+        }
+
+        void HideForMinimise()
+        {
+            hiddenForMin = true;
+            SuspendLayout();
+            CoreWebView2Controller c = web != null ? Controller() : null;
+            try
+            {
+                if (c != null) { c.IsVisible = false; hiddenByControl = false; }
+                else if (web != null) { web.Visible = false; hiddenByControl = true; }
+            }
+            catch { }
+        }
+
+        void ShowAfterMinimise()
+        {
+            hiddenForMin = false;
+            ResumeLayout(true);   // a window minimised from the whole screen may come back smaller than its page
+            try
+            {
+                if (hiddenByControl) { if (web != null) web.Visible = true; }
+                else { CoreWebView2Controller c = Controller(); if (c != null) c.IsVisible = true; }
+            }
+            catch { }
+            if (!hiddenByControl) return;
+            hiddenByControl = false;
+            try { BeginInvoke((Action)(() => { try { if (Form.ActiveForm == this && web != null && !web.ContainsFocus) web.Focus(); } catch { } })); } catch { }
+        }
+
         protected override void SetBoundsCore(int x, int y, int width, int height, BoundsSpecified specified)
         {
             if (inPosChanged && IsHandleCreated && WindowState == FormWindowState.Normal) return;
