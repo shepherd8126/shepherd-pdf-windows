@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -91,6 +92,7 @@ static class OwnRequestsTest
     [STAThread]
     static int Main(string[] a)
     {
+        if (a[0] == "/SILENT") { File.WriteAllText(Path.Combine(Path.GetTempPath(), "ran.txt"), string.Join(" ", a)); return 0; }   // in the installer's place, see StartFeed
         string mode = a[0]; work = a[1];
         if (mode == "second") return Second(a.Length > 2 ? a[2] : null);
         if (mode == "window") return Window(a[2]);
@@ -316,16 +318,52 @@ static class OwnRequestsTest
         SI si = new SI(); si.cb = Marshal.SizeOf(typeof(SI)); si.desktop = "WinSta0\\" + name; PI pi = new PI();
         StringBuilder line = new StringBuilder("\"" + Assembly.GetExecutingAssembly().Location + "\" window \"" + work + "\" \"" + report + "\"");
         if (desk == IntPtr.Zero || !CreateProcessW(null, line, IntPtr.Zero, IntPtr.Zero, false, 0x08000000, IntPtr.Zero, null, ref si, out pi)) { failures.Add("the window: no desktop to open it on"); return; }
-        if (WaitForSingleObject(pi.process, 90000) != 0) TerminateProcess(pi.process, 9);
+        if (WaitForSingleObject(pi.process, 180000) != 0) TerminateProcess(pi.process, 9);
         CloseDesktop(desk);
         string[] said = File.Exists(report) ? File.ReadAllLines(report) : new string[0];
         foreach (string s in said) { string[] f = s.Split('\t'); if (f.Length == 3) Check("window: " + f[0], f[1], f[2]); }
         Check("window: every check was made", said.Contains("END"), true);
     }
 
+    // ---- the update: a feed and an installer of the test's own ----
+    // In the installer's place stands this program itself, made longer: it writes down that it was run, and with what.
+
+    static byte[] installer; static string sum; static int asked, fetched;   // what is served, the checksum the feed gives (null for none)
+    static string Digest(byte[] b) { using (System.Security.Cryptography.SHA256 h = System.Security.Cryptography.SHA256.Create()) return BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); }
+
+    static void StartFeed()
+    {
+        TcpListener l = new TcpListener(IPAddress.Loopback, 0); l.Start(); int p = ((IPEndPoint)l.LocalEndpoint).Port;
+        typeof(MainForm).GetField("UpdateFeed", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, "http://127.0.0.1:" + p + "/latest.json");
+        Thread t = new Thread(delegate ()
+        {
+            while (true)
+                try
+                {
+                    using (TcpClient c = l.AcceptTcpClient())
+                    {
+                        NetworkStream s = c.GetStream(); byte[] b = new byte[8192]; int n = s.Read(b, 0, b.Length);
+                        bool file = Encoding.ASCII.GetString(b, 0, n).StartsWith("GET /setup.exe");
+                        // another system's checksum stands in front: it must not be taken for the one of Windows
+                        byte[] body = file ? installer : Encoding.UTF8.GetBytes("{\"version\":\"99.0.0\",\"notes\":\"Of the test\",\"mac\":{\"url\":\"http://127.0.0.1:9/\",\"sha256\":\"" + Digest(installer)
+                            + "\"},\"windows\":{\"url\":\"http://127.0.0.1:" + p + "/setup.exe\"" + (sum == null ? "" : ",\"sha256\":\"" + sum + "\"") + "}}");
+                        byte[] h = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\n\r\n");
+                        s.Write(h, 0, h.Length); s.Write(body, 0, body.Length); s.Flush();
+                        if (file) fetched++; else asked++;
+                    }
+                }
+                catch (IOException) { }
+        });
+        t.IsBackground = true; t.Start();
+    }
+
     static int Window(string report)
     {
         Lay("-window"); List<string> said = new List<string>();
+        string temp = Path.Combine(work, "temp"), ran = Path.Combine(temp, "ran.txt"), stage = "nothing"; bool byItself = false;
+        Directory.CreateDirectory(temp); Environment.SetEnvironmentVariable("TMP", temp); Environment.SetEnvironmentVariable("TEMP", temp);
+        byte[] right = File.ReadAllBytes(Assembly.GetExecutingAssembly().Location).Concat(new byte[200000]).ToArray(), changed = (byte[])right.Clone();
+        changed[changed.Length - 1] = 1; installer = right; StartFeed();
         Action<string, object, object> say = delegate (string n, object got, object want) { said.Add(n + "\t" + got + "\t" + want); };
         LocalServer server = NewServer(mine); port = server.Start();
         MainForm form = new MainForm("http://127.0.0.1:" + port + "/", server);
@@ -357,12 +395,47 @@ static class OwnRequestsTest
                     ShowWindow(form.Handle, 9); await System.Threading.Tasks.Task.Delay(400);
                     say("restored, round " + k + ", the window is the size and place it was", form.Bounds, before);
                 }
-                said.Add("END");
+
+                string banner = "(document.querySelector('#update-banner')||{innerText:''}).innerText.replace(/\\s+/g,' ')";
+                Func<string, System.Threading.Tasks.Task<string>> shows = async delegate (string words)
+                {
+                    string now = "";
+                    for (int i = 0; i < 100 && !now.Contains(words); i++) { await System.Threading.Tasks.Task.Delay(150); now = await web.CoreWebView2.ExecuteScriptAsync(banner); }
+                    return now;
+                };
+                string press = "[...document.querySelectorAll('#update-banner button')].find(b=>/Update now/.test(b.textContent)).click()";
+                MethodInfo look = typeof(MainForm).GetMethod("CheckForUpdate", BindingFlags.Instance | BindingFlags.NonPublic);
+                Func<int> left = delegate { return Directory.GetFiles(temp, "Shepherd-*.exe").Length; };
+
+                string offered = await shows("99.0.0");
+                say("update: it is offered, by the app's own look at the feed", offered.Contains("99.0.0") && asked == 1, true);
+                stage = "a feed without a checksum"; await web.CoreWebView2.ExecuteScriptAsync(press);
+                string told = await shows("without its checksum");
+                say("update: without a checksum in the feed it is refused, in plain words", told.Contains("published without its checksum") && told.Contains("Nothing was installed."), true);
+                say("update: and nothing was fetched or run", fetched + " " + left() + " " + File.Exists(ran), "0 0 False");
+
+                stage = "a changed file"; sum = Digest(right).ToUpperInvariant(); installer = changed;
+                look.Invoke(form, null); await shows("is available"); await web.CoreWebView2.ExecuteScriptAsync(press);
+                told = await shows("not the one");
+                say("update: a changed file is refused, in plain words", told.Contains("not the one that was published") && told.Contains("nothing was installed."), true);
+                say("update: it was fetched, deleted and not run", fetched + " " + left() + " " + File.Exists(ran), "1 0 False");
+
+                stage = "a file cut short"; installer = right.Take(60000).ToArray(); await web.CoreWebView2.ExecuteScriptAsync(press);
+                told = await shows("download failed");
+                say("update: one cut short is refused too, and not left behind", told.Contains("try again") + " " + fetched + " " + left() + " " + File.Exists(ran), "True 2 0 False");
+
+                stage = "the right file"; installer = right; form.FormClosed += delegate { byItself = stage == "the right file"; };
+                await web.CoreWebView2.ExecuteScriptAsync(press);
+                await System.Threading.Tasks.Task.Delay(20000); stage = "nothing, the app is still there";   // by then the app has made way
             }
             catch (Exception ex) { said.Add("the window part ran\t" + ex.Message.Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ') + "\tto its end"); }
-            File.WriteAllLines(report, said.ToArray()); form.Close();
+            form.Close();
         };
         Application.Run(form);
+        for (int i = 0; i < 40 && !File.Exists(ran); i++) Thread.Sleep(250);
+        say("update: the installer was run for", File.Exists(ran) ? stage : "nothing", "the right file");
+        say("update: quietly, and the app made way", (File.Exists(ran) ? File.ReadAllText(ran) : "") + " " + byItself, "/SILENT /NOCANCEL True");
+        said.Add("END"); File.WriteAllLines(report, said.ToArray());
         return 0;
     }
 }

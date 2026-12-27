@@ -85,13 +85,14 @@
     } catch (_) {}
   };
 
-  // called by the Windows host if the download fails - re-show the banner so the user can retry
-  window.__updateFailed = function () {
+  // called by the Windows host if the download fails, or is not the file that was published (then with `why`, in plain words)
+  // - re-show the banner so the user can retry
+  window.__updateFailed = function (why) {
     var info = window.__smdUpdateInfo;
     if (!info) return;
     try { localStorage.removeItem('smd-update-skip'); } catch (_) {}
     window.__updateAvailable(info);
     var t = document.querySelector('#update-banner div');
-    if (t) t.textContent = 'Update download failed - try again';
+    if (t) { t.textContent = why || 'Update download failed - try again'; t.style.maxWidth = '400px'; t.style.lineHeight = '1.45'; }
   };
 })();
