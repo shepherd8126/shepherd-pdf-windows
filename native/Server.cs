@@ -16,9 +16,10 @@ namespace ShepherdPDF
     // or URL reservation, unlike HttpListener/http.sys.
     class LocalServer
     {
-        readonly string appDir, publicDir, libDir, configPath, statePath, runningPath, initialFile;
+        readonly string appDir, publicDir, libDir, configPath, statePath, runningPath, openedPath, initialFile;
         readonly List<string> roots = new List<string>();
         readonly HashSet<string> extraAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> opened = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // single files, see KeepOpened
         readonly object rootsLock = new object();
         TcpListener listener;
         int port;
@@ -43,9 +44,10 @@ namespace ShepherdPDF
             configPath = Path.Combine(dataDir, "config.json");
             statePath = Path.Combine(dataDir, "session.json");
             runningPath = Path.Combine(dataDir, "running.json");
+            openedPath = Path.Combine(dataDir, "opened.json");
             this.initialFile = initialFile;
-            LoadConfig();
-            if (!string.IsNullOrEmpty(initialFile)) { try { extraAllowed.Add(Path.GetDirectoryName(Path.GetFullPath(initialFile))); } catch { } }
+            LoadConfig(); LoadOpened();
+            if (!string.IsNullOrEmpty(initialFile)) { try { extraAllowed.Add(Path.GetDirectoryName(Path.GetFullPath(initialFile))); } catch { } KeepOpened(initialFile); }
         }
 
         public int Start()
@@ -138,7 +140,7 @@ namespace ShepherdPDF
                         int off = have;
                         while (off < contentLength) { int n = ns.Read(body, off, (int)contentLength - off); if (n <= 0) return; off += n; }
                     }
-                    Route(ns, method, rawTarget, body, rangeHeader);
+                    Route(ns, method, rawTarget, body, rangeHeader, origin != null || site != null);
                 }
             }
             catch { }
@@ -174,7 +176,7 @@ namespace ShepherdPDF
             return site == null || site.Equals("same-origin", StringComparison.OrdinalIgnoreCase) || site.Equals("none", StringComparison.OrdinalIgnoreCase);
         }
 
-        void Route(NetworkStream ns, string method, string rawTarget, byte[] body, string rangeHeader)
+        void Route(NetworkStream ns, string method, string rawTarget, byte[] body, string rangeHeader, bool fromAPage)
         {
             string pathPart = rawTarget; string query = "";
             int q = rawTarget.IndexOf('?');
@@ -198,6 +200,7 @@ namespace ShepherdPDF
                 if (string.IsNullOrEmpty(qpath) || !Openable(qpath) || !File.Exists(qpath)) { WriteStatus(ns, 400, "bad"); return; }
                 string full = Path.GetFullPath(qpath);
                 lock (rootsLock) { try { extraAllowed.Add(Path.GetDirectoryName(full)); } catch { } }
+                if (!fromAPage) KeepOpened(full);
                 if (OpenFile != null) OpenFile(full);
                 WriteJson(ns, "{\"ok\":true}"); return;
             }
@@ -334,15 +337,65 @@ namespace ShepherdPDF
 
         bool IsAllowed(string p)
         {
+            string full; try { full = Path.GetFullPath(p); } catch { return false; }
             lock (rootsLock)
             {
-                return roots.Any(r => IsInside(p, r)) || extraAllowed.Any(r => IsInside(p, r));
+                return roots.Any(r => IsInside(p, r)) || extraAllowed.Any(r => IsInside(p, r)) || opened.Contains(full);
             }
+        }
+
+        /* ---- the files the person opened ----
+         * A file opened by a double-click, with "Open with" or from the app's own file window may lie outside the reader's folders.
+         * While the app runs, all of its folder may be read, for the pictures beside it. None of that was written down, so after a
+         * restart the file came back as a tab that said 403. The file itself is written down now, and after a restart it may be read
+         * again: that one file, not its folder and nothing that lies beside it.
+         *
+         * Only what the person did puts a file on this list. The page can ask for a file to be opened as well, but a browser names
+         * the page that asks, and the app started a second time is no browser: a request that names a page opens the file and
+         * writes nothing down. What the page keeps (session.json) is no leave either. It only makes the list shorter: a file that is
+         * in no tab, star, history or saved session any more is off the list at the next start. */
+        void KeepOpened(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (!Openable(full) || !File.Exists(full)) return;
+                lock (rootsLock)
+                {
+                    if (opened.Add(full)) SaveOpened();
+                }
+            }
+            catch { }
+        }
+
+        void SaveOpened()
+        {
+            File.WriteAllText(openedPath, "{\"files\":[" + string.Join(",", opened.Select(JsonStr)) + "]}");
+        }
+
+        void LoadOpened()
+        {
+            try
+            {
+                if (!File.Exists(openedPath)) return;
+                HashSet<string> known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (File.Exists(statePath)) known.UnionWith(Strings(File.ReadAllText(statePath)));
+                string[] kept = Strings(File.ReadAllText(openedPath)).Skip(1).ToArray();   // the first is the word "files"
+                opened.UnionWith(kept.Where(known.Contains));
+                if (opened.Count < kept.Length) SaveOpened();
+            }
+            catch { }
+        }
+
+        static IEnumerable<string> Strings(string json)
+        {
+            return Regex.Matches(json, "\"((?:[^\"\\\\]|\\\\.)*)\"").Cast<Match>().Select(m => JsonUnescape(m.Groups[1].Value));
         }
 
         // Allow a single picked file to be read (whitelists its containing directory) without adding a sidebar root.
         public void AllowFileDir(string path)
         {
+            KeepOpened(path);
             try { string d = Path.GetDirectoryName(Path.GetFullPath(path)); if (!string.IsNullOrEmpty(d)) lock (rootsLock) extraAllowed.Add(d); } catch { }
         }
 

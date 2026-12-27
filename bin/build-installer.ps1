@@ -69,7 +69,7 @@ Set-Content -Path (Join-Path $Stage 'config.json') -Value $cleanConfig -Encoding
 Copy-Item (Join-Path $App 'installer\README.dist.txt') -Destination (Join-Path $Stage 'README.txt') -Force
 
 # safety net: never ship personal data
-foreach ($bad in 'session.json','windowstate.txt','running.json','webview2profile','native','bin') {
+foreach ($bad in 'session.json','windowstate.txt','running.json','opened.json','webview2profile','native','bin') {
   if (Test-Path (Join-Path $Stage $bad)) { throw "Payload contains '$bad' - refusing to build." }
 }
 $leak = Get-ChildItem $Stage -Recurse -File | Where-Object { $_.Length -lt 5MB } |

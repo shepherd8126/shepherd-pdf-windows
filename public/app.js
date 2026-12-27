@@ -1325,6 +1325,7 @@
     else { renderTab(null); }
     renderTabs();
     hydrating = false;
+    if (cfg.initialFile) saveState(); // nothing was saved while it opened, and nothing else may change before the app is closed
     connectSSE();
     const wait = Math.max(0, 550 - (performance.now() - started));
     setTimeout(hideSplash, wait);

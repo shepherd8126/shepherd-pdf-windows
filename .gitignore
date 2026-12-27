@@ -10,6 +10,7 @@ session.json
 config.json
 windowstate.txt
 running.json
+opened.json
 
 # misc
 *.log

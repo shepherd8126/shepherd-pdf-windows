@@ -202,6 +202,72 @@ static class OwnRequestsTest
             Check("own: and it is gone", Ask("GET", "/api/config", PageGet()).Body.Contains("mine\""), false);
         }
         finally { server.Stop(); }
+        AfterARestart();
+    }
+
+    // A file the person opened from outside the reader's folders comes back after a restart, and nothing that lies beside it.
+    // Until 27 December 2026 it came back as a tab that said 403.
+    static int Reads(string f) { return Ask("GET", "/api/pdf?path=" + Q(f), PageGet()).Status; }
+    static string InAFolder(string folder, string name)
+    {
+        string f = Path.Combine(work, folder, name + Path.GetExtension(theirs)); Directory.CreateDirectory(Path.GetDirectoryName(f));
+        File.WriteAllBytes(f, Sample("Read by its own app")); return f;
+    }
+
+    static void AfterARestart()
+    {
+        Lay("-again");
+        string beside = InAFolder("elsewhere", "beside"), below = InAFolder("elsewhere\\below", "elsewhere"), like = InAFolder("elsewhere", Path.GetFileName(theirs)),
+            handed = InAFolder("handed over", "it's \u0643\u062a\u0627\u0628 \u00e9"), picked = InAFolder("picked", "picked"), asked = InAFolder("asked for", "asked"),
+            list = Path.Combine(Program.DataDir, "opened.json"), picture = Path.Combine(other, "beside.png");
+        File.WriteAllText(picture, "a picture");
+        LocalServer s = NewServer(theirs); port = s.Start();
+        try
+        {
+            Check("opened: handed over by a second start", Ask("POST", "/api/open?path=" + Q(handed), "Host: 127.0.0.1:" + port).Status, 200);
+            s.AllowFileDir(picked);
+            Check("opened: the page asks for one itself", Ask("POST", "/api/open?path=" + Q(asked), PagePost()).Status, 200);
+            Check("opened: all four are read, and what lies beside", string.Join(" ", new[] { theirs, handed, picked, asked, beside }.Select(Reads)), "200 200 200 200 200");
+            string all = "{\"tabs\":[" + string.Join(",", new[] { theirs, handed, picked, asked, beside, below, like }.Select(f => "{\"path\":\"" + f.Replace("\\", "\\\\") + "\"}")) + "]}";
+            Check("opened: the page keeps them all, and names three more", Ask("PUT", "/api/state", PagePost(), all, false).Status, 204);
+        }
+        finally { s.Stop(); }
+
+        for (int round = 1; round <= 2; round++)
+        {
+            string when = "after restart " + round + ": ";
+            s = NewServer(null); port = s.Start();
+            try
+            {
+                Check(when + "the file the app was started with is read", Reads(theirs), 200);
+                Check(when + "and the one handed over, whatever its name", Reads(handed), 200);
+                Check(when + "and the one picked in the app's own window", Reads(picked), 200);
+                Check(when + "written another way it is the same file", Reads(Path.Combine(other, "below", "..", Path.GetFileName(theirs).ToUpperInvariant())), 200);
+                Check(when + "one the page asked for by itself is not", Reads(asked), 403);
+                Check(when + "nor one that lies beside, though the page names it", Reads(beside), 403);
+                Check(when + "nor its picture", Ask("GET", "/api/raw?path=" + Q(picture), PageGet()).Status, 403);
+                Check(when + "nor one of the same name in a folder below", Reads(below), 403);
+                Check(when + "nor one whose name only begins like it", Reads(like), 403);
+                Check(when + "nor the folder", Ask("GET", "/api/raw?path=" + Q(other), PageGet()).Status, 403);
+                string known = Ask("GET", "/api/config", PageGet()).Body + Ask("GET", "/api/tree", PageGet()).Body + Ask("GET", "/api/search?q=elsewhere", PageGet()).Body;
+                Check(when + "and the folder is not in the list of folders, nor searched", known.Contains("elsewhere"), false);
+                if (round == 2) Ask("PUT", "/api/state", PagePost(), "{\"tabs\":[{\"path\":\"" + theirs.Replace("\\", "\\\\") + "\"}]}", false);
+            }
+            finally { s.Stop(); }
+        }
+
+        s = NewServer(null); port = s.Start();
+        try
+        {
+            Check("forgotten: taken off everywhere, a file is not read again", Reads(theirs) + " " + Reads(handed) + " " + Reads(picked), "200 403 403");
+            Check("forgotten: nor is its name kept", File.Exists(list) && Regex.Matches(File.ReadAllText(list), "elsewhere").Count == 2 && !File.ReadAllText(list).Contains("picked"), true);
+        }
+        finally { s.Stop(); }
+        foreach (string no in new[] { Path.Combine(other, "gone" + Path.GetExtension(theirs)), picture, other })
+        {
+            s = NewServer(no); s.Stop();
+            Check("not kept: " + Path.GetFileName(no), File.Exists(list) && File.ReadAllText(list).Contains(Path.GetFileName(no) + "\""), false);
+        }
     }
 
     static void Run(string args)
