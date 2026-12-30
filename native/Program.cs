@@ -107,7 +107,7 @@ namespace ShepherdPDF
         string url;
         LocalServer server;
         string statePath = Path.Combine(Program.DataDir, "windowstate.txt");
-        const string AppVersion = "1.0.2";
+        const string AppVersion = "1.0.3";
         static string UpdateFeed = "https://github.com/shepherd8126/shepherd-pdf-releases/releases/latest/download/latest.json";
         string pendingUpdateUrl = null, pendingUpdateSha = null;   // the installer's address and its SHA-256, both as the feed gives them
         bool updateChecked = false;
