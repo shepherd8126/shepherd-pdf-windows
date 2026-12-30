@@ -1297,7 +1297,7 @@
     if (!isHosted()) { const t = $('#titlebar'); if (t) t.style.display = 'none'; const r = $('#winresize'); if (r) r.style.display = 'none'; }
   })();
   // The in-process host delivers "open this file" / "focus" from other launches by calling this directly.
-  function connectSSE() { window.__externalOpen = function (p) { try { if (p) openFile(p); } catch (_) {} }; } // no forced newTab: reuses an empty current tab, else opens a new one
+  function connectSSE() { window.__externalOpen = function (p) { try { if (p) openFile(p); } catch (_) {} }; hostPost({ cmd: 'ready' }); } // no forced newTab: reuses an empty current tab, else opens a new one
 
   /* ================= boot ================= */
   function hideSplash() { el.splash.classList.add('gone'); setTimeout(() => el.splash.remove(), 500); }

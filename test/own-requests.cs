@@ -367,12 +367,16 @@ static class OwnRequestsTest
         Action<string, object, object> say = delegate (string n, object got, object want) { said.Add(n + "\t" + got + "\t" + want); };
         LocalServer server = NewServer(mine); port = server.Start();
         MainForm form = new MainForm("http://127.0.0.1:" + port + "/", server);
+        // One before the window has a handle, one when the browser is up and its page is not.
+        string early = Path.Combine(books, "early.pdf"), during = Path.Combine(books, "during.pdf"); int first = 0;
+        foreach (string f in new[] { early, during }) File.WriteAllBytes(f, Sample("Read by its own app"));
         form.Shown += async delegate
         {
             try
             {
                 WebView2 web = (WebView2)typeof(MainForm).GetField("web", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                 for (int i = 0; i < 100 && web.CoreWebView2 == null; i++) await System.Threading.Tasks.Task.Delay(200);
+                int second = await System.Threading.Tasks.Task.Run(() => Ask("POST", "/api/open?path=" + Q(during), "Host: 127.0.0.1:" + port).Status);
                 string got = "null";
                 for (int i = 0; i < 240 && got != "true"; i++) { await System.Threading.Tasks.Task.Delay(200); got = await web.CoreWebView2.ExecuteScriptAsync("document.readyState==='complete' && !!(document.querySelector('canvas'))"); }
                 if (got != "true") got += ", and the page says: " + await web.CoreWebView2.ExecuteScriptAsync("document.readyState+' '+document.visibilityState+' '+Math.round(performance.now())+'ms, came: '+performance.getEntriesByType('resource').map(r=>r.name.split('/').pop()+' '+Math.round(r.startTime)+'+'+Math.round(r.duration)).join(', ')+'; asked for: '+[...document.querySelectorAll('script[src],link[href]')].map(s=>(s.src||s.href).split('/').pop()).join(' ')");
@@ -381,6 +385,10 @@ static class OwnRequestsTest
                 string t = "\"\"";
                 for (int i = 0; i < 60 && t == "\"\""; i++) { await System.Threading.Tasks.Task.Delay(200); t = await web.CoreWebView2.ExecuteScriptAsync("window.__t"); }
                 say("the page reads, writes and gets the file's words", t, "\"200 200 200 1 Read by its own app\"");
+
+                string tabs = "", names = "[...document.querySelectorAll('.tab')].map(t=>['mine','early','during'].find(n=>t.textContent.includes(n))).filter(Boolean).sort().join(' ')";
+                for (int i = 0; i < 50 && tabs != "\"during early mine\""; i++) { await System.Threading.Tasks.Task.Delay(200); tabs = await web.CoreWebView2.ExecuteScriptAsync(names); }
+                say("two files handed over while it was still starting are open beside its own", first + " " + second + " " + tabs, "200 200 \"during early mine\"");
 
                 form.Bounds = new Rectangle(120, 90, 1000, 700); await System.Threading.Tasks.Task.Delay(300);
                 Rectangle before = form.Bounds;
@@ -431,6 +439,7 @@ static class OwnRequestsTest
             catch (Exception ex) { said.Add("the window part ran\t" + ex.Message.Replace('\n', ' ').Replace('\r', ' ').Replace('\t', ' ') + "\tto its end"); }
             form.Close();
         };
+        first = Ask("POST", "/api/open?path=" + Q(early), "Host: 127.0.0.1:" + port).Status;
         Application.Run(form);
         for (int i = 0; i < 40 && !File.Exists(ran); i++) Thread.Sleep(250);
         say("update: the installer was run for", File.Exists(ran) ? stage : "nothing", "the right file");
